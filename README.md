@@ -2,9 +2,9 @@
 
 **An adaptive load balancer for OpenResty that uses Soft Actor-Critic (SAC) reinforcement learning.**
 
-Each request goes to the backend with the lowest `ewma_latency * (active + 1) * penalty`. SAC watches latency, connections, errors and request rate, and learns only the per-server penalties. Written in pure Lua.
+Each request goes to the backend with the fewest active connections, with a penalty for recent errors. SAC watches latency, connections, errors and request rate, and learns only a small per-server correction (about 20%). Written in pure Lua.
 
-Experimental: not yet shown to beat least connections.
+This project is for education, research and learning, and a base to build bigger ideas on.
 
 ## Load balancer
 
