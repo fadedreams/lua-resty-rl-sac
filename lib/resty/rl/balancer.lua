@@ -36,12 +36,19 @@ local function latency(self, i)
     return math.max(v * math.exp(-math.max(age, 0) / self.decay), 0.001)
 end
 
--- Call from balancer_by_lua*. Lowest latency * (active + 1) * penalty wins.
+-- Recent share of failed requests, fading so a failed server is retried.
+local function error_rate(self, i)
+    local age = ngx.now() - (self.dict:get("eat" .. i) or ngx.now())
+    return (self.dict:get("erate" .. i) or 0) * math.exp(-math.max(age, 0) / self.decay)
+end
+
+-- Call from balancer_by_lua*. Fewest active connections wins. Errors count
+-- against a server, and SAC's correction can shift the score by about 20%.
 function _M.balance(self)
     local best, low, ties
     for i = 1, #self.servers do
-        local score = latency(self, i)
-            * ((self.dict:get("conn" .. i) or 0) + 1)
+        local score = ((self.dict:get("conn" .. i) or 0) + 1)
+            * (1 + 20 * error_rate(self, i))
             * (self.learn and self.dict:get("p" .. i) or 1)
         if not low or score < low then
             best, low, ties = i, score, 1
@@ -67,6 +74,9 @@ function _M.log(self)
     add(self, "conn" .. i, -1)
     -- a quick cancel says nothing about the server's speed
     if ngx.status == 499 and rt <= (self.dict:get("ewma" .. i) or 0) then return end
+    local failed = ngx.status >= 500 and 1 or 0
+    self.dict:set("erate" .. i, 0.9 * error_rate(self, i) + 0.1 * failed)
+    self.dict:set("eat" .. i, ngx.now())
     add(self, "n" .. i, 1)
     add(self, "time" .. i, rt)
     if ngx.status >= 500 then
@@ -100,7 +110,7 @@ function _M.tick(self)
     state[3 * count + 1] = n / self.interval / 1000
 
     if self.prev_state then
-        local reward = -(time / n + 5 * errors / n)
+        local reward = -math.min((time / n + 5 * errors / n) * 100, 10)
         self.agent:remember(self.prev_state, self.prev_action, reward, state, false)
         for _ = 1, 10 do
             self.agent:train()
@@ -108,10 +118,10 @@ function _M.tick(self)
         end
     end
 
-    -- each penalty is between about 0.6 and 1.65
+    -- each correction is between about 0.82 and 1.22
     local action = self.agent:act(state)
     for i = 1, count do
-        self.dict:set("p" .. i, math.exp(0.5 * action[i]))
+        self.dict:set("p" .. i, math.exp(0.2 * action[i]))
     end
     self.prev_state, self.prev_action = state, action
 end
@@ -119,7 +129,7 @@ end
 local function server_list(self)
     local out = {}
     for i, s in ipairs(self.servers) do out[i] = s[1] .. ":" .. s[2] end
-    return table.concat(out, ",")
+    return table.concat(out, ",") .. ";v2"
 end
 
 -- Write what SAC has learned. A temp file and rename avoid half-written files.
